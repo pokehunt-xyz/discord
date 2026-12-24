@@ -65,32 +65,44 @@ export default {
 			const [deferResult, cmdResult] = await Promise.allSettled([deferPromise, cmdPromise]);
 
 			if (deferResult.status === 'rejected') {
-				console.log('\n\nDEFER REJECTED!! Reason:' + deferResult.reason + '\n----------\n');
+				// Sometimes, defer reaches Discord (giving Interaction message showing "PokéHunt is thinking..."), but discord.js sees a failure (somehow the response back is not received in time or lost).
+				// Discord.js automatically retries, but that comes after the 3s window and Discord gives UnknownInteraction. Message is not marked as deferred, so editReply/followUp throw InteractionNotReplied without even trying.
+				// We explicitly mark it as deferred and edit the reply anyway
+				const { code } = deferResult.reason as DiscordAPIError;
+				if (
+					deferResult.reason instanceof DiscordAPIError &&
+					(code === RESTJSONErrorCodes.UnknownInteraction || code === RESTJSONErrorCodes.InteractionHasAlreadyBeenAcknowledged)
+				) {
+					console.log(`DEFER REJECTED (${code}) after ${Date.now() - interaction.createdTimestamp}ms, trying editReply anyway`);
+					interaction.deferred = true;
+				} else {
+					console.log('\n\nDEFER REJECTED!! Reason:' + deferResult.reason + '\n----------\n');
 
-				// If the command was fulfilled, try to reply anyway
-				if (cmdResult.status === 'fulfilled') {
-					try {
-						await interaction.reply(cmdResult.value);
-					} catch (e) {
-						if (e instanceof DiscordAPIError && e.code === RESTJSONErrorCodes.UnknownInteraction) {
-							console.log('AFTER DEFER REJECTED, REPLY FAILED: UnknownInteraction');
-							await interaction.editReply(cmdResult.value).catch((e) => {
+					// If the command was fulfilled, try to reply anyway
+					if (cmdResult.status === 'fulfilled') {
+						try {
+							await interaction.reply(cmdResult.value);
+						} catch (e) {
+							if (e instanceof DiscordAPIError && e.code === RESTJSONErrorCodes.UnknownInteraction) {
+								console.log('AFTER DEFER REJECTED, REPLY FAILED: UnknownInteraction');
+								await interaction.editReply(cmdResult.value).catch((e) => {
+									console.error(e);
+								});
+								console.log('\n----------\n');
+								await interaction.followUp(cmdResult.value).catch((e) => {
+									console.error(e);
+								});
+								console.log('\n=========\n');
+							} else {
+								console.log('AFTER DEFER REJECTED, REPLY FAILED:');
 								console.error(e);
-							});
-							console.log('\n----------\n');
-							await interaction.followUp(cmdResult.value).catch((e) => {
-								console.error(e);
-							});
-							console.log('\n=========\n');
-						} else {
-							console.log('AFTER DEFER REJECTED, REPLY FAILED:');
-							console.error(e);
+							}
 						}
 					}
-				}
 
-				console.log('----------');
-				return;
+					console.log('----------');
+					return;
+				}
 			}
 
 			if (cmdResult.status === 'fulfilled') await interaction.editReply(cmdResult.value);
